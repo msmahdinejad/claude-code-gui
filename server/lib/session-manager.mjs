@@ -5,6 +5,8 @@ import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import { AsyncQueue } from "./async-queue.mjs";
+import { executableStamp } from "./executable-stamp.mjs";
+import { replacementFor } from "../../web/js/chat/model-names.js";
 
 const MAX_BUFFER = 6000;
 const MAX_STREAM_EVENTS = 300;
@@ -167,7 +169,8 @@ export class ClaudeSession extends EventEmitter {
       options.forkSession = true;
       delete options.sessionId;
     }
-    if (meta.model && meta.model !== "default") options.model = meta.model;
+    const model = this.chosenModel();
+    if (model && model !== "default") options.model = model;
     if (meta.effort) options.effort = meta.effort;
     if (meta.permissionMode) options.permissionMode = meta.permissionMode;
     if (meta.allowBypass) options.allowDangerouslySkipPermissions = true;
@@ -204,6 +207,7 @@ export class ClaudeSession extends EventEmitter {
     this.input = new AsyncQueue();
     const options = this.buildOptions();
     this.bin = options.pathToClaudeCodeExecutable || null; // which Claude Code this process runs (updates switch it)
+    this.binStamp = executableStamp(this.bin);
     try {
       this.query = this.manager.createQuery({ prompt: this.input, options });
     } catch (error) {
@@ -229,6 +233,8 @@ export class ClaudeSession extends EventEmitter {
     }
     if (this.query !== q) return this.superseded();
     this.initResult = initResult;
+    await this.followNewestModel(q);
+    if (this.query !== q) return this.superseded();
     this.setState(this.state === "starting" ? "idle" : this.state);
   }
 
@@ -264,7 +270,10 @@ export class ClaudeSession extends EventEmitter {
     if (msg.type === "system" && msg.subtype === "init") {
       this.init = msg;
       this.persisted = true;
-      this.meta.model = this.meta.model && this.meta.model !== "default" ? this.meta.model : msg.model;
+      if (!this.meta.model || this.meta.model === "default") {
+        this.meta.model = msg.model;
+        this.reportedModel = msg.model;
+      }
     } else if (msg.type === "system" && msg.subtype === "session_state_changed") {
       this.setState(msg.state);
     } else if (msg.type === "system" && msg.subtype === "background_tasks_changed") {
@@ -335,8 +344,47 @@ export class ClaudeSession extends EventEmitter {
     await this.start();
   }
 
+  /**
+   * Claude Code resumes a conversation on the exact model it was saved on, so it would stay on an old version for ever. When
+   * nobody picked that model, go on with the newest version of the same family.
+   */
+  async followNewestModel(q) {
+    const picked = this.chosenModel();
+    if (!this.persisted || this.meta.forkFrom || (picked && picked !== "default")) return;
+    try {
+      const saved = this.reportedModel || (await this.manager.savedModel(this.id));
+      const row = replacementFor(this.initResult?.models, saved);
+      if (!row) return;
+      await q.setModel(row.value);
+      this.reportedModel = null;
+      this.meta.model = null; // the next turn reports the new one
+      // Claude Code listed the saved version only because this conversation was on it.
+      this.initResult.models = this.initResult.models.filter((model) => model.value === "default" || model.resolvedModel !== saved);
+    } catch { /* it still works on the saved model */ }
+  }
+
+  /** The model somebody picked. Without a pick, meta.model holds what the process reported, which must not be kept as a choice. */
+  chosenModel() {
+    return this.reportedModel && this.meta.model === this.reportedModel ? null : this.meta.model;
+  }
+
+  /** Claude Code was updated in place after this process started: it still runs the old version, with the old models. */
+  outdated() {
+    if (!this.alive || !this.binStamp) return false;
+    const now = executableStamp(this.bin);
+    return Boolean(now) && now !== this.binStamp;
+  }
+
+  /** Continue on the updated Claude Code. Only between turns: nothing that runs or waits for an answer is stopped. */
+  async renew() {
+    if (this.state !== "idle" || this.pending.size || this.backgroundTasks || !this.persisted || !this.outdated()) return;
+    this.init = null; // it describes the old version
+    await this.restart();
+  }
+
   // ---- user input ----------------------------------------------------------------
   async ensureStarted() {
+    await this.renew();
     if (!this.query) await this.start();
   }
 
@@ -411,6 +459,7 @@ export class ClaudeSession extends EventEmitter {
       case "setModel":
         await q.setModel(args.model === "default" ? undefined : args.model);
         this.meta.model = args.model;
+        this.reportedModel = null;
         return { ok: true };
       case "setPermissionMode":
         await q.setPermissionMode(args.mode);
@@ -563,11 +612,12 @@ function withTimeout(promise, ms, message) {
 
 export class SessionManager extends EventEmitter {
   /** `prefs` returns the UI-owned preferences (the Settings toggles that the server must know about). */
-  constructor(config, { prefs = () => ({}), query = sdkQuery } = {}) {
+  constructor(config, { prefs = () => ({}), query = sdkQuery, savedModel = async () => null } = {}) {
     super();
     this.config = config;
     this.prefs = prefs;
     this.createQuery = query; // the SDK's query(); tests pass a fake
+    this.savedModel = savedModel; // (session id) => the model its transcript was last answered by
     this.sessions = new Map();
     this.gate = null;
     this.reaper = setInterval(() => this.reapIdle(), 60_000);
