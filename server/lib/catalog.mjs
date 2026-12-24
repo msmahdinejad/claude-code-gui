@@ -3,6 +3,7 @@
 // or from a live session when one exists. Cached per cwd.
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import { AsyncQueue } from "./async-queue.mjs";
+import { executableStamp } from "./executable-stamp.mjs";
 
 const TTL_MS = 5 * 60 * 1000;
 
@@ -17,11 +18,12 @@ export class Catalog {
   async get(cwd, { force = false } = {}) {
     const key = cwd || this.config.defaultCwd;
     const cached = this.cache.get(key);
-    if (!force && cached && Date.now() - cached.at < TTL_MS) return cached.data;
+    const stamp = executableStamp(this.config.claudeBin);
+    if (!force && cached && cached.stamp === stamp && Date.now() - cached.at < TTL_MS) return cached.data;
     if (this.inflight.has(key)) return this.inflight.get(key);
     const promise = this.load(key)
       .then((data) => {
-        this.cache.set(key, { at: Date.now(), data });
+        this.cache.set(key, { at: Date.now(), stamp, data });
         return data;
       })
       .finally(() => this.inflight.delete(key));
@@ -35,7 +37,7 @@ export class Catalog {
 
   async load(cwd) {
     // A live process only answers for the Claude Code it runs; after an update the list must come from the new one.
-    const live = [...this.manager.sessions.values()].find((session) => session.alive && session.cwd === cwd && session.initResult && (session.bin ?? null) === (this.config.claudeBin ?? null));
+    const live = [...this.manager.sessions.values()].find((session) => session.alive && session.cwd === cwd && session.initResult && (session.bin ?? null) === (this.config.claudeBin ?? null) && !session.outdated());
     if (live) return this.fromLive(live);
     await this.manager.ready?.();
     const input = new AsyncQueue();

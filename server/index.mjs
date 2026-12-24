@@ -23,6 +23,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import { SessionManager } from "./lib/session-manager.mjs";
 import { Catalog } from "./lib/catalog.mjs";
+import { savedModel } from "./lib/saved-model.mjs";
 import { UiStore } from "./lib/ui-store.mjs";
 import { applyProfile, hasProfile, loadConfig, profileSummary, testProfile } from "./lib/config.mjs";
 import { redactUrl } from "./lib/redact.mjs";
@@ -75,7 +76,7 @@ if (config.version) {
 const store = await new UiStore(join(config.dataDir, "ui-state.json")).load();
 const savedProfile = store.data.prefs.activeProfile;
 applyProfile(config, hasProfile(config, savedProfile) ? savedProfile : config.defaultProfile);
-const manager = new SessionManager(config, { prefs: () => store.data.prefs });
+const manager = new SessionManager(config, { prefs: () => store.data.prefs, savedModel: async (id) => { const { file } = await findTranscript(id); return file ? savedModel(file) : null; } });
 const notifier = new Notifier({
   manager,
   prefs: () => store.data.prefs,
@@ -544,14 +545,21 @@ function checkTranscript(target) {
   return target.transcriptCheck;
 }
 
-async function lookForTranscript(target) {
+/** { file } of a conversation's transcript (null when there is none), or { unknown: true } when the folder cannot be read. */
+async function findTranscript(id) {
   const root = join(cfiles.configDir(), "projects");
   const folders = await readdir(root, { withFileTypes: true }).catch((error) => (error.code === "ENOENT" ? [] : null));
-  if (!folders) return; // cannot tell: leave it as it was
+  if (!folders) return { file: null, unknown: true };
   for (const folder of folders) {
-    if (folder.isDirectory() && (await stat(join(root, folder.name, `${target.id}.jsonl`)).catch(() => null))) return;
+    const file = join(root, folder.name, `${id}.jsonl`);
+    if (folder.isDirectory() && (await stat(file).catch(() => null))) return { file };
   }
-  target.persisted = false;
+  return { file: null };
+}
+
+async function lookForTranscript(target) {
+  const { file, unknown } = await findTranscript(target.id);
+  if (!file && !unknown) target.persisted = false; // cannot tell: leave it as it was
 }
 
 /** Send one message to a session, opening and starting it as needed (the page's send and the outbox both use this). */
@@ -591,7 +599,7 @@ route("POST", "/api/sessions/([^/]+)/control", async ({ params, body }) => {
   const target = session(params[0]);
   const result = await target.control(body.op, body.args || {});
   if (["setModel", "setPermissionMode", "setEffort"].includes(body.op)) {
-    await store.patchSessionMeta(target.id, { model: target.meta.model, permissionMode: target.meta.permissionMode, effort: target.meta.effort });
+    await store.patchSessionMeta(target.id, { model: target.chosenModel(), permissionMode: target.meta.permissionMode, effort: target.meta.effort });
   }
   return result ?? { ok: true };
 });

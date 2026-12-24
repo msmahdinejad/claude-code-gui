@@ -31,6 +31,14 @@ const newerVersion = (a, b) => {
   return false;
 };
 
+/** The listed model that replaced `id`: same family, newer version. Null when `id` is current, unknown or not a Claude model. */
+export function replacementFor(models = [], id) {
+  const current = parseModel(id);
+  if (!current) return null;
+  const versionOf = (row) => parseModel(row.resolvedModel) || parseModel(row.value);
+  return models.find((row) => row.value !== "default" && versionOf(row)?.family === current.family && newerVersion(versionOf(row).version, current.version)) || null;
+}
+
 /**
  * Claude Code may keep an older model in its list (on Team plans "Fable" stays Fable 5.1 until the organization allows the
  * newer one, although the newer one already answers). When a newer model of the same family has answered (it is
@@ -57,14 +65,17 @@ export function upgradeModels(models = [], remembered = []) {
 
 /**
  * The CLI's models (upgraded, see upgradeModels) plus remembered ones it does not list. `remembered` is [{ id, at }]; a remembered id is left out
- * when the CLI already has the same model (as a value or as what an alias resolves to).
+ * when the CLI already has the same model (as a value or as what an alias resolves to), or lists a newer version of it,
+ * unless you typed it yourself (`picked`).
  */
 export function mergeModels(cliModels = [], remembered = []) {
   const upgraded = upgradeModels(cliModels, remembered);
   // The version the CLI listed stays available as a row of its own ("Fable 5.1 (1M)").
   const older = upgraded.filter((model) => model.upgradedFrom).map((model) => {
     const original = cliModels.find((entry) => entry.value === model.upgradedFrom);
-    return { ...original, displayName: prettyModelName(model.upgradedFrom) };
+    // A short name ("opus") means whatever Claude Code decides, so this row names the version itself.
+    const id = parseModel(original.value) ? original.value : original.resolvedModel;
+    return { ...original, value: id, displayName: prettyModelName(id) };
   });
   const models = [...upgraded, ...older];
   const known = new Set();
@@ -72,10 +83,19 @@ export function mergeModels(cliModels = [], remembered = []) {
     known.add(modelFamily(model.value));
     if (model.resolvedModel) known.add(modelFamily(model.resolvedModel));
   }
+  const newest = new Map();
+  for (const model of cliModels) {
+    const listed = parseModel(model.resolvedModel) || parseModel(model.value);
+    if (listed && (!newest.has(listed.family) || newerVersion(listed.version, newest.get(listed.family)))) newest.set(listed.family, listed.version);
+  }
+  const replaced = (id) => {
+    const model = parseModel(id);
+    return Boolean(model && newest.has(model.family) && newerVersion(newest.get(model.family), model.version));
+  };
   const extra = [];
   for (const entry of [...remembered].sort((a, b) => (b.at || 0) - (a.at || 0))) {
     const family = modelFamily(entry.id);
-    if (!isModelId(entry.id) || known.has(family)) continue;
+    if (!isModelId(entry.id) || known.has(family) || (!entry.picked && replaced(entry.id))) continue;
     known.add(family);
     extra.push({ value: entry.id, displayName: prettyModelName(entry.id), description: "", resolvedModel: entry.id, remembered: true });
   }

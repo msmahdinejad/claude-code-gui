@@ -16,14 +16,15 @@ export function allModels() {
   return mergeModels(app.catalog?.models || [], app.prefs.customModels || []);
 }
 
-export function rememberModel(id) {
+/** `picked`: typed under "Custom model…", not learned from an answer. */
+export function rememberModel(id, { picked = false } = {}) {
   if (!isModelId(id) || id === "default") return;
   const known = (app.catalog?.models || []).some((model) => modelFamily(model.value) === modelFamily(id) || modelFamily(model.resolvedModel) === modelFamily(id));
   if (known) return;
   const current = (app.prefs.customModels || []).find((entry) => entry.id === id);
-  if (current && Date.now() - (current.at || 0) < 60 * 60 * 1000) return; // already listed and recent: nothing to change
+  if (current && (current.picked || !picked) && Date.now() - (current.at || 0) < 60 * 60 * 1000) return; // already listed and recent: nothing to change
   const list = (app.prefs.customModels || []).filter((entry) => entry.id !== id);
-  list.unshift({ id, at: Date.now() });
+  list.unshift({ id, at: Date.now(), ...(picked || current?.picked ? { picked: true } : {}) });
   setPrefs({ customModels: list.slice(0, MAX_REMEMBERED) });
   bus.emit("catalog");
 }
@@ -139,7 +140,7 @@ export function openModelPicker(anchor) {
       const id = await promptDialog({ title: t("Custom model"), label: t("Model ID or alias (e.g. claude-sonnet-5-5)"), placeholder: "claude-…" });
       if (id?.trim()) {
         session.setModel(id.trim());
-        rememberModel(id.trim());
+        rememberModel(id.trim(), { picked: true });
       }
     } }, h("span.pi-main", h("span.pi-title", t("Custom model…")), h("span.pi-desc", t("Use any model ID your gateway supports."))), icon("edit", 15)),
   );

@@ -5,6 +5,14 @@ and the project uses [Semantic Versioning](https://semver.org/) (while `0.x`, mi
 
 ## [Unreleased]
 
+### Fixed
+- **New models show up after Claude Code was updated in place** (npm, a script): the model list no longer comes from an open
+  session that still runs the old version, and an idle session continues on the new version with your next message. A
+  conversation whose model nobody picked moves to the newest version of the same family when it is resumed (Claude Code
+  itself would keep the exact version it was saved on).
+- **Model picker**: no second `opus` row, and versions that Claude Code's list has replaced are not added again just because
+  an old conversation used them. Models typed under *Custom model…* stay.
+
 ## [0.10.0] - 2026-11-25
 
 ### Added

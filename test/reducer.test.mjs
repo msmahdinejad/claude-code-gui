@@ -285,6 +285,21 @@ test("model names and remembered models", async () => {
   assert.deepEqual(extra.slice(cli.length).map((model) => [model.value, model.displayName]), [["claude-mythos-1-0", "Mythos 1.0"]]);
 });
 
+test("replaced versions stay out of the list unless they were typed", async () => {
+  const { mergeModels } = await import("../web/js/chat/model-names.js");
+  const cli = [
+    { value: "default", resolvedModel: "claude-opus-5-6", displayName: "Default (recommended)" },
+    { value: "opus", resolvedModel: "claude-opus-5-6", displayName: "Opus" },
+    { value: "claude-fable-5-2[1m]", resolvedModel: "claude-fable-5-2", displayName: "Fable" },
+  ];
+  const old = [{ id: "claude-fable-5-1", at: 1 }, { id: "claude-opus-5-5", at: 2 }];
+  assert.deepEqual(mergeModels(cli, old), cli);
+  assert.deepEqual(mergeModels(cli, [{ ...old[1], picked: true }]).slice(3).map((model) => model.displayName), ["Opus 5.5"]);
+  // Claude Code is older than what answered: the row moves on, and the old version is named as such
+  const before = [{ value: "opus", resolvedModel: "claude-opus-5-5", displayName: "Opus", description: "Opus 5.5 · Best" }];
+  assert.deepEqual(mergeModels(before, [{ id: "claude-opus-5-6", at: 1 }]).map((model) => [model.value, model.displayName, model.description]), [["claude-opus-5-6", "Opus", "Opus 5.6 · Best"], ["claude-opus-5-5", "Opus 5.5", "Opus 5.5 · Best"]]);
+});
+
 test("the CLI's row of a model family follows the newest version that answered", async () => {
   const { upgradeModels, parseModel } = await import("../web/js/chat/model-names.js");
   assert.deepEqual(parseModel("claude-fable-5-2[1m]"), { family: "fable", version: [5, 2] });
