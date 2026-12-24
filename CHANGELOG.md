@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org/) (while `0.x`, mi
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-24
+
 ### Fixed
 - **New models show up after Claude Code was updated in place** (npm, a script): the model list no longer comes from an open
   session that still runs the old version, and an idle session continues on the new version with your next message. A
